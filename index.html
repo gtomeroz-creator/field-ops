@@ -215,7 +215,7 @@ table.rep td{padding:9px 8px;border-bottom:1px solid var(--border)}
 'use strict';
 
 /* ---------- חיבור לשרת ---------- */
-const APP_VER='2026-11-30 ב';
+const APP_VER='2026-11-30 ג';
 
 /* ============ התקנה על מסך הבית ============
    המטמון הוא הסיכון המרכזי כאן: שלושים ושמונה טלפונים
@@ -3994,25 +3994,77 @@ function openProxyClose(id){
   const t=ticketById(id);
   showModal(`<h2>☎ סגירה בשם ${esc(userName(t.assignedTo))} <button class="x" onclick="closeModal()">×</button></h2>
     <div class="alert alert-info">הפניה <b dir="ltr">${t.number}</b> תיסגר עכשיו ותסומן כפניה <b>שנסגרה ע"י גורם אחר</b> — עם שמך ועם שם המדווח. הסימון נשאר על הפניה וניתן לסינון, והרישום בהיסטוריה אינו ניתן למחיקה.</div>
-    <div class="field"><label class="req">מה דיווח ${esc(userName(t.assignedTo))}?</label>
+    <div class="field"><label class="req">מה בוצע, לפי דיווח ${esc(userName(t.assignedTo))}</label>
       <textarea id="px_report" rows="3" placeholder="לדוגמה: הוחלף קטע צינור באורך 2 מ׳, הקו הוחזר לפעולה, הכביש כוסה זמנית"></textarea>
-      <div class="hint">שדה חובה — זהו התיעוד היחיד של מה שבוצע.</div></div>
+      <div class="hint">שדה חובה. הטקסט ייכנס גם לשדה "פעולות שבוצעו" של הפניה, כך שמי שיפתח אותה בעתיד יראה אותו מיד.</div></div>
     ${needsPipe(t)?`<div class="field"><label>קוטר הצינור שתוקן</label>
       <input id="px_pipe" value="${esc(t.pipeDiameter)}" placeholder="לדוגמה: 110 מ״מ">
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px">
         ${(PIPE_QUICK[t.domain]||[]).map(d=>`<button class="btn btn-outline btn-sm" onclick="$('#px_pipe').value='${d} מ״מ'">${d}</button>`).join('')}
       </div></div>`:''}
-    <div class="alert alert-warn" style="font-size:13.5px">שים לב: הפניה תיסגר ללא תמונה וללא נ.צ, ולכן תסומן כסגורה ללא תיעוד מלא. אם איש השטח יכול לצלם ולעדכן בעצמו — עדיף.</div>
+    <div class="section-t" style="font-size:14px;margin-top:16px">תיעוד — לא חובה, אבל שווה</div>
+
+    <div class="field"><label>תמונות שהתקבלו מהשטח</label>
+      <div id="px_photos" class="photos" style="margin-bottom:6px"></div>
+      <label class="btn btn-outline btn-sm" style="margin:0">📷 צירוף תמונה
+        <input type="file" accept="image/*" multiple hidden onchange="pxAddPhotos(event)"></label>
+      <div class="hint" style="margin-top:4px">תמונה שאיש השטח שלח לך — תיכנס לפניה כתמונת "אחרי".</div></div>
+
+    <div class="field"><label>מיקום</label>
+      ${t.gps?`<div class="hint">בפניה כבר מתועד נ.צ <span dir="ltr">${t.gps.lat.toFixed(5)}, ${t.gps.lng.toFixed(5)}</span> — מיקום שתזין כאן לא ידרוס אותו.</div>`
+      :`<input id="px_loc" dir="ltr" style="text-align:left" placeholder="קישור ממפות או מוואטסאפ, או 32.7015, 35.3021" oninput="pxCheckLoc()">
+        <div id="px_loc_msg" class="hint" style="margin-top:4px">אם איש השטח שלח לך מיקום — הדבק אותו כאן.</div>`}</div>
+
+    <div class="alert alert-warn" style="font-size:13.5px">הפניה תסומן כסגורה ללא תיעוד מלא אם לא תצרף תמונה. אם איש השטח יכול לצלם ולעדכן בעצמו — עדיין עדיף.</div>
     <button class="btn btn-success btn-block" id="px_btn" onclick="doProxyClose('${id}')">סגירת הפניה</button>`);
+  _pxPhotos=[]; _pxLoc=null;
+}
+
+/* תמונות ומיקום שנאספים בחלון הסגירה בשם הגורם המטפל */
+let _pxPhotos=[], _pxLoc=null;
+function pxRenderPhotos(){
+  const el=$('#px_photos'); if(!el) return;
+  el.innerHTML=_pxPhotos.map((d,i)=>`<img src="${d}" onclick="pxDropPhoto(${i})" title="הסרה">`).join('')
+    || '<div class="hint">לא צורפו תמונות</div>';
+}
+function pxDropPhoto(i){ _pxPhotos.splice(i,1); pxRenderPhotos(); }
+function pxAddPhotos(ev){
+  const files=[...ev.target.files]; ev.target.value='';
+  if(!files.length) return;
+  compressImages(files,list=>{ _pxPhotos.push(...list); pxRenderPhotos(); });
+}
+function pxCheckLoc(){
+  const raw=($('#px_loc')?.value||'').trim();
+  const msg=$('#px_loc_msg'); _pxLoc=null;
+  if(!raw){ if(msg){ msg.textContent='אם איש השטח שלח לך מיקום — הדבק אותו כאן.'; msg.style.color=''; } return; }
+  if(isShortMapLink(raw)){
+    if(msg){ msg.textContent='קישור מקוצר אינו מכיל את הנקודה — יש לפתוח אותו בדפדפן ולהעתיק את הכתובת שנפתחה'; msg.style.color='var(--danger)'; }
+    return;
+  }
+  const p=parseLocationText(raw);
+  if(!p){ if(msg){ msg.textContent='לא זוהה מיקום בטקסט'; msg.style.color='var(--danger)'; } return; }
+  _pxLoc={lat:p.lat,lng:p.lng};
+  if(msg){ msg.textContent='✔ נקלט: '+p.lat.toFixed(5)+', '+p.lng.toFixed(5); msg.style.color='var(--success)'; }
 }
 async function doProxyClose(id){
   const report=($('#px_report')?.value||'').trim();
-  if(!report){ toast('יש לפרט מה דווח'); return; }
+  if(!report){ toast('יש לפרט מה בוצע'); return; }
   const pipe=($('#px_pipe')?.value||'').trim();
   const btn=$('#px_btn'); if(btn){ btn.disabled=true; btn.textContent='סוגר…'; }
   try{
-    const {data:num,error}=await sb.rpc('proxy_close_ticket',{tid:id,report,pipe:pipe||null});
+    /* התמונות עולות לפני הסגירה: אם הסגירה תיכשל הן כבר בפניה,
+       וזה עדיף על פניה שנסגרה בלי התיעוד שצורף אליה */
+    if(_pxPhotos.length){
+      if(btn) btn.textContent='מעלה תמונות…';
+      await uploadDataUrls(id,'after',_pxPhotos);
+    }
+    if(btn) btn.textContent='סוגר…';
+    const {data:num,error}=await sb.rpc('proxy_close_ticket',{
+      tid:id, report, pipe:pipe||null,
+      lat:_pxLoc?_pxLoc.lat:null, lng:_pxLoc?_pxLoc.lng:null
+    });
     if(error) throw error;
+    _pxPhotos=[]; _pxLoc=null;
     invalidateDetail(id);
     await loadAll(); closeModal(); render();
     toast('הפניה '+(num||'')+' נסגרה לפי דיווח');
