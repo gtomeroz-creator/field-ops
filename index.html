@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>ניהול פניות ומשימות — תאגיד הרי נצרת</title>
 <meta name="theme-color" content="#0B4F6C">
+<!-- התקנה על מסך הבית -->
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="פניות ומשימות">
+<meta name="application-name" content="פניות ומשימות">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
@@ -206,7 +215,69 @@ table.rep td{padding:9px 8px;border-bottom:1px solid var(--border)}
 'use strict';
 
 /* ---------- חיבור לשרת ---------- */
-const APP_VER='2026-11-06 א';
+const APP_VER='2026-11-30 א';
+
+/* ============ התקנה על מסך הבית ============
+   המטמון הוא הסיכון המרכזי כאן: שלושים ושמונה טלפונים
+   שנתקעים על גרסה ישנה הם תקלה שאי אפשר לתקן מרחוק.
+   לכן קובץ השירות בנוי "רשת קודם", וכאן יש גם מילוט:
+   פתיחת הכתובת עם ‎?sw=off‎ מבטלת הכול. */
+let SW_KILLED=false;
+(function initInstall(){
+  if(!navigator.serviceWorker) return;
+
+  /* מילוט — עובד גם אם שאר הקוד נשבר */
+  if(/[?&]sw=off\b/.test(location.search)){
+    SW_KILLED=true;   /* boot בודק את זה ולא מעלה את האפליקציה מעל ההודעה */
+    const show=msg=>{
+      const paint=()=>{ document.body.innerHTML=
+        '<div style="font-family:Heebo,system-ui;direction:rtl;text-align:center;padding:48px 20px">'
+        +'<h2 style="color:#0B4F6C">ההתקנה בוטלה</h2><p>'+msg+'</p></div>'; };
+      /* בשלב הזה המסמך כבר נטען בדרך כלל — אסור להמתין לאירוע שחלף */
+      if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',paint);
+      else paint();
+    };
+    navigator.serviceWorker.getRegistrations()
+      .then(rs=>Promise.all(rs.map(r=>r.unregister())))
+      .then(()=>caches.keys())
+      .then(ks=>Promise.all(ks.map(k=>caches.delete(k))))
+      .then(()=>show('המטמון נמחק והאפליקציה נותקה. אפשר להיכנס שוב לכתובת הרגילה.'))
+      .catch(()=>show('הניתוק לא הושלם. נסו לסגור את הדפדפן ולפתוח שוב.'));
+    return;
+  }
+
+  /* רק בהקשר מאובטח — אחרת הדפדפן יסרב בלי להסביר.
+     isSecureContext מכסה גם כתובות מקומיות לבדיקה. */
+  if(!window.isSecureContext) return;
+
+  const hadController=!!navigator.serviceWorker.controller;
+  let reloading=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    /* בהתקנה ראשונה אין צורך ברענון — רק בהחלפת גרסה */
+    if(!hadController||reloading) return;
+    reloading=true; location.reload();
+  });
+
+  window.addEventListener('load',()=>{
+    navigator.serviceWorker.register('sw.js').catch(()=>{});
+  });
+})();
+
+/* הצעת התקנה באנדרואיד: נתפסת כאן ומוצגת בכפתור במסך הראשי */
+let INSTALL_PROMPT=null;
+window.addEventListener('beforeinstallprompt',e=>{
+  e.preventDefault(); INSTALL_PROMPT=e;
+  try{ if(typeof render==='function'&&window.ME) render(); }catch(_){}
+});
+window.addEventListener('appinstalled',()=>{ INSTALL_PROMPT=null; });
+const isInstalled=()=>window.matchMedia('(display-mode: standalone)').matches
+  || window.navigator.standalone===true;
+async function doInstall(){
+  if(!INSTALL_PROMPT) return;
+  INSTALL_PROMPT.prompt();
+  try{ await INSTALL_PROMPT.userChoice; }catch(_){}
+  INSTALL_PROMPT=null; render();
+}
 const ORG_NAME='תאגיד הרי נצרת';
 /* סיבות לחריגה מיעד הטיפול — רשימה סגורה, בשתי קבוצות */
 const BREACH_REASONS={
@@ -661,6 +732,7 @@ async function loadAll(){
       id:t.id, number:t.number, domain:t.domain, type:t.type, city:t.city, address:t.address||'',
       blockNo:t.block_no||'', parcelNo:t.parcel_no||'',
       pipeDiameter:t.pipe_diameter||'',
+      proxyClosedBy:t.proxy_closed_by||null,
       form4:t.form4||{},
       investigation:t.investigation||{},
       customerName:t.customer_name||'', customerId:t.customer_id||'', customerPhone:t.customer_phone||'',
@@ -1116,7 +1188,13 @@ async function afterAuth(){
   for(let i=0;i<6;i++){
     const {data}=await sb.from('profiles').select('*').eq('id',session.user.id).maybeSingle();
     if(data){ ME={id:data.id,name:data.name,email:data.email,phone:data.phone||'',role:data.role,active:data.active,
-      invLicense:data.investigator_license||'', invOffice:data.investigation_office||''}; break; }
+      invLicense:data.investigator_license||'', invOffice:data.investigation_office||''};
+      /* סמכות לסגור פניות של אחרים — מוגדרת אישית, לא לפי תפקיד */
+      try{
+        const {data:cs}=await sb.from('close_scopes').select('domain,city').eq('user_id',ME.id);
+        ME.closeScope=(cs||[]).map(r=>(r.domain||'*')+':'+(r.city||'*'));
+      }catch(_){ ME.closeScope=[]; }
+      break; }
     await new Promise(r=>setTimeout(r,700));
   }
   if(!ME){ toast('שגיאה בטעינת הפרופיל — נסו לרענן'); return; }
@@ -1253,6 +1331,31 @@ async function createTicketCloud(data){
 }
 
 /* ---------- מסך ראשי ---------- */
+/* הצעת התקנה — מוצגת רק בטלפון, ורק כל עוד לא הותקנה.
+   באנדרואיד יש כפתור; באייפון הדפדפן אינו מאפשר זאת
+   מתוך הדף, ולכן מוצגות ההוראות. */
+function installBanner(){
+  if(isInstalled()) return '';
+  const small=window.matchMedia('(max-width: 820px)').matches;
+  if(!small) return '';
+  const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(INSTALL_PROMPT){
+    return `<div class="card" style="padding:12px 14px;margin-bottom:16px;border-color:var(--primary);display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <div style="flex:1;min-width:180px"><b>להתקין על מסך הבית?</b>
+        <div class="hint">נפתח כאפליקציה, בלי שורת הכתובת.</div></div>
+      <button class="btn btn-primary btn-sm" onclick="doInstall()">התקנה</button>
+    </div>`;
+  }
+  if(ios){
+    return `<div class="card" style="padding:12px 14px;margin-bottom:16px;border-color:var(--primary)">
+      <b>אפשר להתקין על מסך הבית</b>
+      <div class="hint" style="margin-top:4px">בספארי: כפתור השיתוף למטה ← "הוסף למסך הבית".</div>
+    </div>`;
+  }
+  return '';
+}
+
 function vHome(u){
   const mine=myTickets(u);
   const open=mine.filter(t=>t.status==='open');
@@ -1267,6 +1370,7 @@ function vHome(u){
   const ongoing=(isMgr(u)?DB.tickets:mine).filter(t=>t.status==='ongoing');
   const noPlan=ongoing.filter(awaitingPlan).length;
   return `
+  ${installBanner()}
   <div class="grid grid-4" style="margin-bottom:20px">
     ${statCard(open.length,'פניות לטיפולי','var(--primary)','tickets','open')}
     ${statCard(prog.length,'בביצוע','var(--warning)','tickets','progress')}
@@ -1482,6 +1586,7 @@ function trow(t,inWrap){
       ${t.status==='ongoing'?(t.plannedDate?`<span class="chip ${new Date(t.plannedDate+'T23:59:59').getTime()<Date.now()?'chip-late':'chip-transfer'}">🔧 ביצוע: ${fmtDate(t.plannedDate)}</span>`:'<span class="chip chip-late">🔧 ממתין לקביעת מועד</span>'):''}
       ${lt&&!inWrap?'<span class="chip chip-transfer">🔗 מקבילה</span>':''}
       ${(()=>{const dm=distFromMe(t); return dm!=null?`<span class="chip chip-water">📍 ${fmtDist(dm)}</span>`:(MYPOS?'<span class="chip" style="background:var(--bg);color:var(--muted)">ללא נ.צ</span>':'');})()}
+      ${t.proxyClosedBy?`<span class="chip chip-transfer" title="נסגרה ע״י ${esc(userName(t.proxyClosedBy))} ולא ע״י הגורם המטפל">☎ נסגרה ע״י אחר</span>`:''}
     </div>
     <div style="font-weight:700;font-size:14.5px;margin-bottom:3px">${esc(t.type)} · ${esc(t.city)}</div>
     <div class="desc">${esc([t.customerName,t.address].filter(Boolean).join(' · ')||t.description||'ללא פרטי פונה')}</div>
@@ -1546,6 +1651,7 @@ function filteredTickets(u){
   if(TF.domain) list=list.filter(t=>t.domain===TF.domain);
   /* 'late' אינו סטטוס אלא מצב: חרגה מיעד הטיפול (סגורה באיחור או פתוחה שעבר יעדה) */
   if(TF.status==='late') list=list.filter(t=>slaState(t)==='late');
+  else if(TF.status==='proxy') list=list.filter(t=>!!t.proxyClosedBy);
   else if(TF.status) list=list.filter(t=>t.status===TF.status);
   if(TF.city) list=list.filter(t=>t.city===TF.city);
   if(TF.assignee) list=list.filter(t=>t.assignedTo===TF.assignee);   /* הגורם שהפניה אצלו כעת */
@@ -1646,7 +1752,7 @@ function csvFileName(){
   if(TF.assignee) parts.push(clean(userName(TF.assignee)));
   if(TF.arg&&ARG_LABELS[TF.arg]) parts.push(ARG_LABELS[TF.arg]);
   if(TF.domain) parts.push(DOMAINS[TF.domain].name);
-  if(TF.status) parts.push(TF.status==='late'?'חריגה מיעד':STATUSES[TF.status]);
+  if(TF.status) parts.push(TF.status==='late'?'חריגה מיעד':TF.status==='proxy'?'נסגרה ע״י גורם אחר':STATUSES[TF.status]);
   if(TF.city) parts.push(TF.city);
   if(TF.from||TF.to) parts.push((TF.from||'')+'_עד_'+(TF.to||'היום'));
   return parts.join('_')+(TF.from||TF.to?'':'_'+new Date().toISOString().slice(0,10))+'.csv';
@@ -1821,7 +1927,7 @@ function vTickets(u){
   <div class="filters">
     <input id="f_q" placeholder="🔍 חיפוש מס׳ פניה / כתובת / לקוח" value="${esc(TF.q)}" oninput="applyFilters()">
     <select id="f_domain" onchange="applyFilters()"><option value="">כל הסיווגים</option><option value="W"${sel(TF.domain,'W')}>מים</option><option value="S"${sel(TF.domain,'S')}>ביוב</option><option value="G"${sel(TF.domain,'G')}>כללי</option></select>
-    <select id="f_status" onchange="applyFilters()"><option value="">כל הסטטוסים</option><option value="open"${sel(TF.status,'open')}>פתוחה</option><option value="progress"${sel(TF.status,'progress')}>בטיפול</option><option value="ongoing"${sel(TF.status,'ongoing')}>בטיפול מתמשך</option><option value="done"${sel(TF.status,'done')}>הושלמה</option><option value="late"${sel(TF.status,'late')}>⏰ חריגה מיעד</option></select>
+    <select id="f_status" onchange="applyFilters()"><option value="">כל הסטטוסים</option><option value="open"${sel(TF.status,'open')}>פתוחה</option><option value="progress"${sel(TF.status,'progress')}>בטיפול</option><option value="ongoing"${sel(TF.status,'ongoing')}>בטיפול מתמשך</option><option value="done"${sel(TF.status,'done')}>הושלמה</option><option value="late"${sel(TF.status,'late')}>⏰ חריגה מיעד</option><option value="proxy"${sel(TF.status,'proxy')}>☎ נסגרה ע״י גורם אחר</option></select>
     <select id="f_city" onchange="applyFilters()"><option value="">כל הישובים</option>${CITIES.map(c=>`<option${sel(TF.city,c)}>${c}</option>`).join('')}</select>
     ${canExport(u)?`<select id="f_assignee" onchange="applyFilters()" title="הגורם שהפניה נמצאת אצלו כעת"><option value="">כל הגורמים המטפלים</option>${assignable.map(w=>`<option value="${w.id}"${sel(TF.assignee,w.id)}>${esc(w.name)}${w.role==='contractor'?' (קבלן)':''}</option>`).join('')}</select>`:''}
     <button class="btn ${MYPOS?'btn-water':'btn-outline'} btn-sm" onclick="nearMe()"
@@ -1839,6 +1945,24 @@ function vTickets(u){
   <div id="tfbar" style="display:${canExport(u)||tfActive()?'flex':'none'};gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:12.5px">${tfBarInner(u,list)}</div>
   <div id="tlist">${renderList(list)}</div>`;
 }
+/* ---------- סמכות לסגור בשם הגורם המטפל ----------
+   מוגדרת אישית בטבלת close_scopes ולא נגזרת מהתפקיד:
+   חלק מבעלי הסמכות הם אנשי שטח ולא מנהלנים. */
+function inCloseScope(u,t){
+  if(!t) return false;
+  const sc=(u&&u.id===(ME&&ME.id)?ME.closeScope:null)||[];
+  if(!sc.length) return false;
+  const d=t.domain||'*', c=t.city||'*';
+  return sc.includes('*:*')||sc.includes(d+':*')||sc.includes('*:'+c)||sc.includes(d+':'+c);
+}
+/* מוקדן ומנהל על — כמו עד היום; השאר — לפי הסמכות שהוגדרה */
+function canProxyClose(u,t){
+  if(!t||t.status==='done'||isForm4(t)||isTheft(t)) return false;
+  if(t.assignedTo===u.id) return false;      /* פניה שלו — סגירה רגילה */
+  if(u.role==='dispatcher') return true;
+  return inCloseScope(u,t);
+}
+
 function visibleTickets(u){
   let list=[...DB.tickets];
   /* מנהל-על ומוקדן רואים הכל; כל השאר - רק פניות שפתחו, שמשויכות
@@ -1849,9 +1973,13 @@ function visibleTickets(u){
   if(isInvestigator(u)) return list.filter(t=>isTheft(t)&&(t.assignedTo===u.id||t.createdBy===u.id));
   /* מעבר יחיד על הרשימה. הנוסחה הקודמת סרקה את כל הפניות עבור
      כל פניה (O(n²)) — עם אלפי פניות זה הקפיא את המסך בכל רענון. */
+  /* בעל סמכות סגירה רואה את כל מה שהוא מוסמך לסגור — אחרת
+     הסמכות חסרת משמעות: אי אפשר לסגור פניה שלא רואים. */
+  const scoped=(ME&&ME.closeScope&&ME.closeScope.length&&u.id===ME.id)
+    ? t=>inCloseScope(u,t) : ()=>false;
   const involved=t=>t.createdBy===u.id||t.assignedTo===u.id||t.history.some(h=>h.by===u.id);
   const inv=new Set(), linked=new Set();
-  for(const t of list) if(involved(t)) inv.add(t.id);
+  for(const t of list) if(involved(t)||scoped(t)) inv.add(t.id);
   for(const t of list) if(inv.has(t.id)&&t.linkedTicketId) linked.add(t.linkedTicketId);
   return list.filter(t=>inv.has(t.id)||linked.has(t.id));
 }
@@ -2221,6 +2349,9 @@ function vTicket(u,id){
   ${TYPE_NOTICE[t.type]?`<div class="alert alert-warn" style="margin-bottom:14px;font-size:15px;line-height:1.6">
     <b>📌 לתשומת לב הגורם המטפל</b><br>${esc(TYPE_NOTICE[t.type])}
   </div>`:''}
+  ${t.proxyClosedBy?`<div class="alert alert-warn" style="margin-bottom:14px">
+    <b>☎ נסגרה ע״י גורם אחר</b><br>הפניה נסגרה ע״י ${esc(userName(t.proxyClosedBy))} לפי דיווח של ${esc(userName(t.assignedTo))}, ולא ע״י הגורם המטפל עצמו.
+  </div>`:''}
   <div class="card" style="margin-bottom:14px">
     <div class="detail-head">
       <div>
@@ -2350,10 +2481,10 @@ function vTicket(u,id){
       <textarea id="wlog" rows="3" onchange="saveWorkLog('${t.id}')">${esc(t.workLog)}</textarea></div>`}
   </div>`:''}
   ${!canEdit(u,t)&&t.status!=='done'?`<div class="alert alert-info">פניה זו בטיפול ${esc(userName(t.assignedTo))} — הצפייה לקריאה בלבד.</div>
-    ${u.role==='dispatcher'&&!isForm4(t)&&!isTheft(t)?`<div class="card" style="padding:14px;margin-top:10px">
+    ${canProxyClose(u,t)?`<div class="card" style="padding:14px;margin-top:10px">
       <div class="section-t" style="margin-top:0">☎ סגירה בשם הגורם המטפל</div>
-      <div class="hint" style="margin-bottom:10px">כאשר איש השטח דיווח טלפונית שהטיפול הושלם ואינו יכול לעדכן בעצמו — קליטה חלשה, עומס או אמצעי לא זמין.</div>
-      <button class="btn btn-success btn-block" onclick="openProxyClose('${t.id}')">✔ סגירה לפי דיווח טלפוני</button>
+      <div class="hint" style="margin-bottom:10px">כאשר הגורם המטפל דיווח שהטיפול הושלם ואינו יכול לעדכן בעצמו — קליטה חלשה, עומס או אמצעי לא זמין. הפניה תסומן כפניה שנסגרה ע"י גורם אחר.</div>
+      <button class="btn btn-success btn-block" onclick="openProxyClose('${t.id}')">✔ סגירה לפי דיווח</button>
     </div>`:''}`:''}
   ${OFFLINE&&t.status!=='done'?'<div class="alert alert-err">📡 מצב לא מקוון — עדכונים יתאפשרו כשתחזור התקשורת.</div>':''}
   ${t.status==='done'&&t.workLog?`<div class="card" style="margin-bottom:14px"><div class="section-t">📝 פעולות שבוצעו</div><div style="font-size:14px">${esc(t.workLog)}</div></div>`:''}
@@ -3862,7 +3993,7 @@ async function saveWorkLog(id){
 function openProxyClose(id){
   const t=ticketById(id);
   showModal(`<h2>☎ סגירה בשם ${esc(userName(t.assignedTo))} <button class="x" onclick="closeModal()">×</button></h2>
-    <div class="alert alert-info">הפניה <b dir="ltr">${t.number}</b> תיסגר עכשיו, והיא תירשם כפניה שנסגרה על פי דיווח טלפוני — עם שמך ועם שם המדווח. הרישום נשמר בהיסטוריה ואינו ניתן למחיקה.</div>
+    <div class="alert alert-info">הפניה <b dir="ltr">${t.number}</b> תיסגר עכשיו ותסומן כפניה <b>שנסגרה ע"י גורם אחר</b> — עם שמך ועם שם המדווח. הסימון נשאר על הפניה וניתן לסינון, והרישום בהיסטוריה אינו ניתן למחיקה.</div>
     <div class="field"><label class="req">מה דיווח ${esc(userName(t.assignedTo))}?</label>
       <textarea id="px_report" rows="3" placeholder="לדוגמה: הוחלף קטע צינור באורך 2 מ׳, הקו הוחזר לפעולה, הכביש כוסה זמנית"></textarea>
       <div class="hint">שדה חובה — זהו התיעוד היחיד של מה שבוצע.</div></div>
@@ -3880,17 +4011,17 @@ async function doProxyClose(id){
   const pipe=($('#px_pipe')?.value||'').trim();
   const btn=$('#px_btn'); if(btn){ btn.disabled=true; btn.textContent='סוגר…'; }
   try{
-    const {data:num,error}=await sb.rpc('dispatcher_close_ticket',{tid:id,report,pipe:pipe||null});
+    const {data:num,error}=await sb.rpc('proxy_close_ticket',{tid:id,report,pipe:pipe||null});
     if(error) throw error;
     invalidateDetail(id);
     await loadAll(); closeModal(); render();
-    toast('הפניה '+(num||'')+' נסגרה לפי דיווח טלפוני');
+    toast('הפניה '+(num||'')+' נסגרה לפי דיווח');
     const t=ticketById(id), lt=t&&t.linkedTicketId?ticketById(t.linkedTicketId):null;
     if(lt&&lt.status!=='done') setTimeout(()=>refresh(),900);
   }catch(e){
     if(btn){ btn.disabled=false; btn.textContent='סגירת הפניה'; }
-    if(/dispatcher_close_ticket|function.*does not exist/i.test(e.message||''))
-      toast('יש להריץ קודם את תוספת ה-SQL של סגירת מוקדן');
+    if(/proxy_close_ticket|function.*does not exist/i.test(e.message||''))
+      toast('יש להריץ קודם את תוספת ה-SQL של סמכות הסגירה');
     else errToast(e);
   }
 }
@@ -4219,7 +4350,7 @@ function exportGisCsv(){
 function gisFileName(ext){
   const parts=['מיקומי_פניות'];
   if(TF.domain) parts.push(DOMAINS[TF.domain].name);
-  if(TF.status) parts.push(TF.status==='late'?'חריגה מיעד':STATUSES[TF.status]);
+  if(TF.status) parts.push(TF.status==='late'?'חריגה מיעד':TF.status==='proxy'?'נסגרה ע״י גורם אחר':STATUSES[TF.status]);
   if(TF.city) parts.push(TF.city);
   if(TF.from||TF.to) parts.push((TF.from||'')+'_עד_'+(TF.to||'היום'));
   else parts.push(new Date().toISOString().slice(0,10));
@@ -4779,6 +4910,7 @@ sb.auth.onAuthStateChange((event)=>{
   if(event==='PASSWORD_RECOVERY'){ RECOVERY=true; route('reset'); }
 });
 (async function boot(){
+  if(SW_KILLED) return;   /* מסלול המילוט — לא מעלים את האפליקציה */
   const {data:{session}}=await sb.auth.getSession();
   if(RECOVERY){ route('reset'); return; }
   if(session){ await afterAuth(); } else { route('landing'); }
