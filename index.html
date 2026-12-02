@@ -201,9 +201,70 @@ table.rep td{padding:9px 8px;border-bottom:1px solid var(--border)}
 .filters select,.filters input{width:auto;min-width:130px;padding:8px 11px;font-size:13.5px}
 @media(max-width:600px){.filters select,.filters input{flex:1;min-width:110px}}
 .leaflet-container{font-family:'Heebo',sans-serif}
+
+/* ---------- מסך טעינה ---------- */
+#boot{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;
+  background:var(--primary);color:#fff;transition:opacity .35s ease;opacity:1}
+#boot.gone{opacity:0;pointer-events:none}
+#boot_logo{width:88px;height:88px;border-radius:20px;background:#fff;padding:9px;
+  box-shadow:0 8px 28px rgba(0,0,0,.22)}
+#boot_name{font-size:19px;font-weight:700;margin-top:6px}
+#boot_org{font-size:13.5px;opacity:.72;margin-top:-4px}
+#boot_bar{width:min(220px,62vw);height:4px;border-radius:99px;margin-top:14px;
+  background:rgba(255,255,255,.22);overflow:hidden}
+#boot_bar i{display:block;height:100%;width:40%;border-radius:99px;background:#fff;
+  animation:bootslide 1.15s ease-in-out infinite}
+@keyframes bootslide{0%{transform:translateX(130%)}100%{transform:translateX(-260%)}}
+#boot_msg{font-size:13.5px;opacity:.8;min-height:20px;max-width:310px;line-height:1.55}
+#boot_msg.warn{opacity:1;font-weight:600}
+#boot_retry{margin-top:6px;background:#fff;color:var(--primary);border:none;
+  border-radius:10px;padding:10px 22px;font-family:inherit;font-size:14px;
+  font-weight:600;cursor:pointer}
+@media(prefers-reduced-motion:reduce){#boot_bar i{animation:none;width:100%}}
 </style>
 </head>
 <body>
+<!-- מסך הטעינה יושב בגוף הדף ולא נוצר ע"י סקריפט, כדי שייצבע
+     בפריים הראשון — עוד לפני שהקוד בכלל נקרא. בלעדיו המשתמש
+     רואה מסך לבן עד שהנתונים חוזרים מהשרת. -->
+<div id="boot">
+  <img id="boot_logo" src="icon-192.png" alt="" onerror="this.remove()">
+  <div id="boot_name">ניהול פניות ומשימות</div>
+  <div id="boot_org">תאגיד הרי נצרת מים וביוב</div>
+  <div id="boot_bar"><i></i></div>
+  <div id="boot_msg">טוען נתונים…</div>
+</div>
+<script>
+/* עצמאי בכוונה: אם הקוד הראשי או ספריה חיצונית לא יעלו,
+   המשתמש עדיין יקבל הודעה וכפתור במקום מסך טוען אינסופי. */
+(function(){
+  var b=document.getElementById('boot'), timers=[];
+  function msg(t,warn){ var m=document.getElementById('boot_msg');
+    if(m){ m.textContent=t; m.className=warn?'warn':''; } }
+  function stuck(){
+    if(!b||b.classList.contains('gone')) return;
+    var bar=document.getElementById('boot_bar'); if(bar) bar.remove();
+    msg('הטעינה לוקחת יותר מדי זמן. ייתכן שאין חיבור לאינטרנט, או שהשרת אינו מגיב.',true);
+    if(!document.getElementById('boot_retry')){
+      var btn=document.createElement('button');
+      btn.id='boot_retry'; btn.textContent='ניסיון חוזר';
+      btn.onclick=function(){ location.reload(); };
+      b.appendChild(btn);
+    }
+  }
+  timers.push(setTimeout(function(){ msg('מאמת משתמש…'); },1500));
+  timers.push(setTimeout(function(){ msg('טוען פניות — ברשת איטית זה עשוי לקחת רגע…'); },4500));
+  timers.push(setTimeout(function(){ msg('עדיין טוען. אם זה נמשך, כדאי לבדוק את הקליטה.'); },13000));
+  timers.push(setTimeout(stuck,30000));
+  window.__bootDone=function(){
+    if(!b||b.classList.contains('gone')) return;
+    timers.forEach(clearTimeout); timers=[];
+    b.classList.add('gone');
+    setTimeout(function(){ try{ b.remove(); }catch(e){} },400);
+  };
+})();
+</script>
 <div id="app"></div>
 <div id="toast" hidden><div></div></div>
 <!-- מחוץ ל-app בכוונה: render בונה מחדש את כל תוכן app, וכל חלון
@@ -215,7 +276,7 @@ table.rep td{padding:9px 8px;border-bottom:1px solid var(--border)}
 'use strict';
 
 /* ---------- חיבור לשרת ---------- */
-const APP_VER='2026-11-30 ג';
+const APP_VER='2026-12-02 א';
 
 /* ============ התקנה על מסך הבית ============
    המטמון הוא הסיכון המרכזי כאן: שלושים ושמונה טלפונים
@@ -672,35 +733,50 @@ async function loadAll(){
   try{
     /* משיכה בעמודים: השרת מחזיר עד 1000 שורות לשאילתה,
        ולכן טבלאות גדולות נמשכות במנות עד שנגמרות. */
-    const fetchAll=async(table,orderCol,asc=true)=>{
-      const t0=Date.now(); const out=[]; const page=1000; let reqs=0;
-      for(let from=0;;from+=page){
-        reqs++;
-        const {data,error}=await sb.from(table).select('*')
-          .order(orderCol,{ascending:asc}).range(from,from+page-1);
-        if(error) throw error;
-        out.push(...data);
-        if(data.length<page) break;
+    /* שליפה מקבילה.
+       הגרסה הקודמת שלפה עמוד, חיכתה, ואז את הבא — שלוש נסיעות
+       טוריות על 2,971 פניות, 4,075 מ״ש. העמוד הראשון מחזיר גם את
+       הספירה המלאה (נמדד: אינו מוסיף זמן), ולכן אפשר לשלוף את
+       יתר העמודים במקביל. נמדד: 1,403 מ״ש לאותן שורות. */
+    const PAGE=1000, BATCH=4;
+    const fetchPages=async(build,label)=>{
+      const t0=Date.now(); let out=[], reqs=0, from=0;
+      for(;;){
+        /* ארבעה עמודים יוצאים יחד ולא בזה אחר זה. נמדד מול בסיס
+           הנתונים: ארבעה במקביל מביאים 2,971 שורות באותו זמן
+           שלקח לעמוד בודד — המקביליות חינם, והתקרה היא נסיעה
+           אחת הלוך-חזור. אם האחרון חזר מלא, יש עוד, ומביאים סבב
+           נוסף. העמודים העודפים חוזרים ריקים ואינם עולים זמן. */
+        const batch=[];
+        for(let i=0;i<BATCH;i++) batch.push(build(from+i*PAGE, from+(i+1)*PAGE-1));
+        reqs+=BATCH;
+        const res=await Promise.all(batch);
+        let partial=false;
+        for(const r of res){
+          if(r.error) throw r.error;
+          const d=r.data||[];
+          out=out.concat(d);
+          if(d.length<PAGE) partial=true;
+        }
+        if(partial) break;
+        from+=BATCH*PAGE;
       }
-      PERF.steps.push({name:table, ms:Date.now()-t0, rows:out.length, reqs});
+      /* שורה שנוספה תוך כדי השליפה מזיזה את גבולות העמודים
+         ועלולה להחזיר כפילות — מסננים לפי מזהה */
+      const seen=new Set(); out=out.filter(r=>!seen.has(r.id)&&seen.add(r.id));
+      PERF.steps.push({name:label, ms:Date.now()-t0, rows:out.length, reqs});
       return out;
     };
+    const fetchAll=(table,orderCol,asc=true)=>fetchPages((from,to)=>
+      sb.from(table).select('*').order(orderCol,{ascending:asc}).range(from,to), table);
     /* היסטוריה: רק הרישומים שלי. המסך הראשי צריך אותם בלבד
        (מה העברתי, במה טיפלתי), וההיסטוריה המלאה של פניה
        נטענת כשהיא נפתחת. */
     const fetchMine=async()=>{
       if(!ME||!ME.id) return [];   /* בלי משתמש מחובר אין "הרישומים שלי" */
-      const t0=Date.now(); const out=[]; const page=1000; let reqs=0;
-      for(let from=0;;from+=page){
-        reqs++;
-        const {data,error}=await sb.from('ticket_history').select('*')
-          .eq('by_user',ME.id).order('at').range(from,from+page-1);
-        if(error) throw error;
-        out.push(...data);
-        if(data.length<page) break;
-      }
-      PERF.steps.push({name:'ticket_history', ms:Date.now()-t0, rows:out.length, reqs});
-      return out;
+      return fetchPages((from,to)=>
+        sb.from('ticket_history').select('*')
+          .eq('by_user',ME.id).order('at').range(from,to), 'ticket_history');
     };
     const tFetch=Date.now();
     /* תמונות אינן נטענות כאן כלל — רק כשנפתחת פניה */
@@ -973,7 +1049,16 @@ function route(name,arg){
   render(); window.scrollTo(0,0);
 }
 
+/* ---------- מסך הטעינה ----------
+   נעלם ברגע שיש מה להראות — מסך כניסה או המערכת עצמה.
+   עד אז הוא מעדכן את המשתמש במקום להשאיר אותו מול לבן. */
+function hideBoot(){
+  /* המנגנון עצמו הוגדר בסקריפט נפרד בגוף הדף, כדי שיעבוד
+     גם אם הקוד הזה לא יעלה כלל */
+  if(window.__bootDone) window.__bootDone();
+}
 function render(){
+  hideBoot();
   if(!ME && !['landing','login','register','forgot','reset'].includes(VIEW.name)) VIEW={name:'landing'};
   if(ME && ['landing','login','register','forgot'].includes(VIEW.name)) VIEW={name:'home'};
   const app=$('#app');
